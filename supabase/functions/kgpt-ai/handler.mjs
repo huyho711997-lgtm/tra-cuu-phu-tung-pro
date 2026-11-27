@@ -258,6 +258,104 @@ async function generate(fetchImpl, body, credentials, signal, ctx) {
   throw providerFailure(lastStatus,body.provider,attempts,{ keyCount: keys.length, daily, retryAfter: lastStatus === 429 ? retryAfter : 0 });
 }
 
+
+// ---- Máy AI trung gian (OpenAI-compatible: Ollama, LM Studio, vLLM, gateway...). Cấu hình bằng secret của Edge Function, không cần migration:
+//   LOCAL_AI_URL   = https://desktop-xxx.tailxxxx.ts.net  (gốc, hoặc đã có /v1)  — bắt buộc phải là HTTPS công khai (Tailscale Funnel)
+//   LOCAL_AI_MODEL = tên model đang chạy trên máy (vd qwen2.5vl:7b)
+//   LOCAL_AI_KEY   = API key (nếu máy có yêu cầu; gửi dạng Bearer)
+//   LOCAL_AI_MODE  = priority (mặc định, thử máy trước rồi mới Gemini/Groq) | fallback (chỉ dùng khi Gemini/Groq lỗi) | off
+const LOCAL_TIMEOUT_MS = 60000;
+function localConfig(env) {
+  const mode = String(env('LOCAL_AI_MODE') || 'priority').trim().toLowerCase();
+  const raw = String(env('LOCAL_AI_URL') || '').trim().replace(/\/+$/, '');
+  const model = String(env('LOCAL_AI_MODEL') || '').trim();
+  if (!raw || !model || mode === 'off' || !['priority', 'fallback'].includes(mode)) return null;
+  let parsed;
+  try { parsed = new URL(raw); } catch (_) { return null; }
+  if (parsed.protocol !== 'https:' || parsed.username || parsed.password) return null;
+  const base = parsed.origin + parsed.pathname.replace(/\/+$/, '');
+  return { mode, model, key: String(env('LOCAL_AI_KEY') || '').trim(), base: /\/v1$/.test(base) ? base : base + '/v1' };
+}
+const localHeaders = cfg => ({ 'Content-Type': 'application/json', ...(cfg.key ? { Authorization: `Bearer ${cfg.key}` } : {}) });
+const cleanLocalOutput = text => String(text || '').replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+const localMime = part => (part.inline_data || part.inlineData || {}).mime_type || (part.inline_data || part.inlineData || {}).mimeType;
+
+// Trả về kết quả cùng dạng generate() hoặc null nếu máy trung gian không dùng được (để chuyển sang Gemini/Groq).
+async function generateLocal(fetchImpl, body, cfg, signal) {
+  const config = validateGenerate(body);
+  const content = [];
+  for (const part of body.parts) {
+    if (typeof part.text === 'string') { content.push({ type: 'text', text: part.text }); continue; }
+    const binary = part.inline_data || part.inlineData;
+    if (localMime(part) === 'application/pdf' || !/^image\//.test(localMime(part) || '')) return null; // máy không đọc PDF/HEIC trực tiếp
+    content.push({ type: 'image_url', image_url: { url: `data:${localMime(part)};base64,${binary.data}` } });
+  }
+  const json = config.responseMimeType === 'application/json';
+  const payload = {
+    model: cfg.model, stream: false, temperature: config.temperature, max_tokens: config.maxOutputTokens,
+    messages: [
+      { role: 'system', content: 'Trả lời bằng tiếng Việt. Chỉ dùng dữ liệu được cung cấp; không bịa mã phụ tùng, giá hoặc độ tương thích.' + (json ? ' Chỉ trả về một JSON hợp lệ, không kèm giải thích hay markdown.' : '') },
+      { role: 'user', content },
+    ],
+  };
+  const started = Date.now();
+  try {
+    const response = await fetchImpl(cfg.base + '/chat/completions', {
+      method: 'POST', headers: localHeaders(cfg), body: JSON.stringify(payload), redirect: 'error',
+      signal: AbortSignal.any([signal, AbortSignal.timeout(LOCAL_TIMEOUT_MS)]),
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) return null;
+    const choice = data.choices?.[0];
+    if (choice?.finish_reason === 'length') return null;
+    const output = cleanLocalOutput(choice?.message?.content);
+    if (!output || (json && !/[{[]/.test(output))) return null;
+    return { output, model: cfg.model, provider: 'local', slot: 'local', ms: Date.now() - started, attempts: [] };
+  } catch (_) { return null; }
+}
+
+async function generateWithLocal(fetchImpl, body, credentials, signal, ctx, cfg) {
+  if (cfg?.mode === 'priority') {
+    const local = await generateLocal(fetchImpl, body, cfg, signal);
+    if (local) return local;
+  }
+  try {
+    return await generate(fetchImpl, body, credentials, signal, ctx);
+  } catch (error) {
+    // Gemini/Groq hết key/hạn mức/lỗi dịch vụ: thử máy trung gian làm dự phòng (không che lỗi dữ liệu đầu vào).
+    if (cfg?.mode === 'fallback' && error instanceof HttpError && error.status !== 400) {
+      const local = await generateLocal(fetchImpl, body, cfg, signal);
+      if (local) return local;
+    }
+    throw error;
+  }
+}
+
+// Kiểm tra kết nối (chỉ admin): gọi GET /models rồi một yêu cầu chat ngắn; trả kết quả đã rút gọn, không lộ key.
+async function checkLocal(fetchImpl, cfg, signal) {
+  if (!cfg) return { ok: false, stage: 'config', message: 'Chưa cấu hình LOCAL_AI_URL (https) và LOCAL_AI_MODEL, hoặc LOCAL_AI_MODE=off.' };
+  const out = { ok: false, mode: cfg.mode, model: cfg.model, base: cfg.base, hasKey: !!cfg.key };
+  try {
+    const list = await fetchImpl(cfg.base + '/models', { headers: localHeaders(cfg), redirect: 'error', signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]) });
+    out.modelsStatus = list.status;
+    const data = await list.json().catch(() => ({}));
+    const ids = (Array.isArray(data.data) ? data.data : Array.isArray(data.models) ? data.models : []).map(m => String(m.id || m.name || '')).filter(Boolean);
+    out.modelFound = ids.length ? ids.includes(cfg.model) : null;
+    out.models = ids.slice(0, 20);
+    const started = Date.now();
+    const chat = await fetchImpl(cfg.base + '/chat/completions', { method: 'POST', headers: localHeaders(cfg), redirect: 'error',
+      body: JSON.stringify({ model: cfg.model, stream: false, max_tokens: 16, messages: [{ role: 'user', content: 'Trả lời đúng một từ: OK' }] }),
+      signal: AbortSignal.any([signal, AbortSignal.timeout(45000)]) });
+    out.chatStatus = chat.status; out.ms = Date.now() - started;
+    const reply = await chat.json().catch(() => ({}));
+    out.ok = chat.ok && typeof reply.choices?.[0]?.message?.content === 'string';
+    if (!out.ok) out.message = chat.status === 401 || chat.status === 403 ? 'Máy từ chối: sai hoặc thiếu API key.' : chat.status === 404 ? 'Không thấy endpoint /v1/chat/completions hoặc model.' : 'Máy trả lỗi ' + chat.status + '.';
+  } catch (error) {
+    out.message = error?.name === 'TimeoutError' ? 'Hết thời gian chờ: máy tắt, ngủ hoặc chưa bật Tailscale Funnel.' : 'Không kết nối được tới máy (kiểm tra Funnel/HTTPS/địa chỉ).';
+  }
+  return out;
+}
+
 export function createHandler({createClient,env,fetchImpl=globalThis.fetch,random=Math.random,now=Date.now}) {
   const cooldowns = new Map();
   return async req => {
@@ -300,10 +398,10 @@ export function createHandler({createClient,env,fetchImpl=globalThis.fetch,rando
       } else if (type.startsWith('application/json')) {
         try { body = JSON.parse(new TextDecoder().decode(bytes)); } catch (_) { throw invalid(); }
       } else throw invalid();
-      if (!object(body) || !['settings','save','list','generate','ocr','shared','sharedSave','grant','sharedCheck','sharedRemove','globalSet'].includes(body.action)) throw invalid();
+      if (!object(body) || !['settings','save','list','generate','ocr','shared','sharedSave','grant','sharedCheck','sharedRemove','globalSet','localCheck'].includes(body.action)) throw invalid();
       const ai = ['generate','ocr'].includes(body.action);
       if (body.action === 'list' && profile.role !== 'admin') throw new HttpError(403,'ACCESS_DENIED','Chỉ quản trị viên được xem danh sách cấu hình.');
-      if (['shared','sharedSave','grant','sharedCheck','sharedRemove','globalSet'].includes(body.action) && profile.role !== 'admin') throw new HttpError(403,'ACCESS_DENIED','Chỉ quản trị viên được quản lý key dùng chung.');
+      if (['shared','sharedSave','grant','sharedCheck','sharedRemove','globalSet','localCheck'].includes(body.action) && profile.role !== 'admin') throw new HttpError(403,'ACCESS_DENIED','Chỉ quản trị viên được quản lý key dùng chung.');
       if (!await rpc('kgpt_ai_consume_rate',{p_user_id:actor,p_category:ai?'ai':'settings'})) throw new HttpError(429,'APP_RATE_LIMIT','Bạn thao tác quá nhanh hoặc đã hết hạn mức ngày của ứng dụng. Hãy thử lại sau.');
       if (body.action === 'shared') return reply(await rpc('kgpt_ai_shared_read',{p_actor:actor}));
       if (body.action === 'sharedSave') {
@@ -311,6 +409,7 @@ export function createHandler({createClient,env,fetchImpl=globalThis.fetch,rando
         // Việc gộp key (append) và giới hạn 10 key làm ngay trong CSDL: key cũ không rời khỏi Vault.
         return reply(await rpc('kgpt_ai_shared_save',{p_actor:actor,p_keys:body.keys || {},p_clear:body.clear || [],p_append:body.appendKeys || []}));
       }
+      if (body.action === 'localCheck') return reply(await checkLocal(fetchImpl, localConfig(env), AbortSignal.any([req.signal, AbortSignal.timeout(70000)])));
       if (body.action === 'globalSet') {
         if (body.name !== 'regReader' || !['gemini','fast'].includes(body.value)) throw invalid();
         return reply(await rpc('kgpt_ai_global_set',{p_actor:actor,p_name:body.name,p_value:body.value}));
@@ -351,7 +450,7 @@ export function createHandler({createClient,env,fetchImpl=globalThis.fetch,rando
       const credentials = await rpc('kgpt_ai_credentials',{p_user_id:actor});
       if (body.action === 'generate') {
         if (cooldowns.size > 500) for (const [name,until] of cooldowns) if (until <= now()) cooldowns.delete(name);
-        return reply(await generate(fetchImpl,body,credentials,AbortSignal.any([req.signal,AbortSignal.timeout(120000)]),{cooldowns,random,now}));
+        return reply(await generateWithLocal(fetchImpl,body,credentials,AbortSignal.any([req.signal,AbortSignal.timeout(150000)]),{cooldowns,random,now},localConfig(env)));
       }
       const file = form?.get('file');
       const language = String(form?.get('language') || 'vnm'), engine = String(form?.get('OCREngine') || '2');

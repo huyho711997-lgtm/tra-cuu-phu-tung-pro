@@ -99,3 +99,17 @@ Migration `20261108090000_ai_global_settings.sql` thêm bảng `kgpt_private.ai_
 - `fast`: OCR.Space lấy chữ, Groq bóc tách JSON; thiếu biển số/số khung, file lớn hơn 1MB hoặc lỗi thì tự chuyển sang Gemini. Cần key OCR.Space và Groq.
 - Cài đặt này cũng áp dụng cho nút *Đọc hạng mục từ báo giá* (Tìm nhiều phụ tùng): `fast` = OCR.Space (mỗi tệp ≤ 1MB) → Groq trả danh sách hạng mục; tệp lớn/đọc lỗi/không ra hạng mục thì Gemini đọc thay (`thinking:'minimal'`).
 - Admin đổi tại *Quản lý người dùng → Key AI dùng chung → Cách đọc giấy đăng kiểm*. Mọi tài khoản đọc giá trị này qua `settings` (trường `global.regReader`) và áp dụng sau khi tải lại trang.
+
+## Máy AI trung gian (OpenAI-compatible)
+
+Edge Function `kgpt-ai` có thể gọi máy AI riêng (Ollama, LM Studio, vLLM…) trước hoặc sau Gemini/Groq. Không cần migration; cấu hình bằng secret:
+
+```bash
+supabase secrets set LOCAL_AI_URL=https://desktop-c297lue.tail676a86.ts.net LOCAL_AI_MODEL=<tên model đọc được ảnh> LOCAL_AI_KEY=<api key nếu có> LOCAL_AI_MODE=priority --project-ref yxwmcpoklxpzlikxojez
+supabase functions deploy kgpt-ai --project-ref yxwmcpoklxpzlikxojez
+```
+
+- `LOCAL_AI_MODE`: `priority` (mặc định: máy trước, lỗi thì Gemini/Groq), `fallback` (chỉ khi Gemini/Groq lỗi), `off`.
+- Supabase chỉ gọi được địa chỉ công khai: trên máy bật `tailscale funnel` (HTTPS 443). Địa chỉ chỉ trong tailnet (Serve) sẽ không truy cập được. Máy công khai phải có API key (Ollama gốc không có → đặt sau proxy kiểm tra Bearer).
+- Ảnh gửi theo `image_url` (data URI); PDF/HEIC tự dùng Gemini. Mỗi lần gọi máy tối đa 60 giây rồi chuyển dự phòng.
+- Kiểm tra kết nối (admin): `secureAi.localCheck()` trả `ok`, model tìm thấy, thời gian phản hồi.

@@ -31,6 +31,7 @@ export function createSecureAiClient({supabase,getOwner}) {
         sharedRemoveKey: (name,fp) => request({action:'sharedRemove',name,fp}),
         // Cài đặt dùng chung do quản trị viên quyết định (vd. regReader: cách đọc giấy đăng kiểm).
         globalSet: (name,value) => request({action:'globalSet',name,value}),
+        localCheck: () => request({action:'localCheck'}),
         grant: (targetUserIds,allow) => request({action:'grant',targetUserIds,allow:allow === true}),
         save: (targetUserId,settings,keys={},clear=[],options={}) => request({action:'save',targetUserId,settings,keys,clear,onlyIfMissing:options.onlyIfMissing === true,
             ...(options.appendKeys?.length ? {appendKeys:options.appendKeys} : {})}),
