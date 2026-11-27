@@ -1720,6 +1720,13 @@
 <select class="quote-settings-select" id="quoteLlmProviderSelect" onchange="saveLlmProvider()">
 <option value="gemini">Gemini</option><option value="groq">Groq · GPT-OSS 120B</option>
 </select></label>
+<details class="quote-settings-field" id="localAiBox"><summary><span>Máy AI trung gian (Tailscale)</span> <small id="localAiStatus">Chưa thiết lập</small></summary>
+<p class="quote-settings-model-note">Bật Tailscale trên thiết bị này rồi nhập địa chỉ HTTPS của máy. Địa chỉ chỉ lưu trên thiết bị này; máy không phản hồi thì tự dùng Gemini/Groq.</p>
+<label class="quote-settings-field" for="localAiBase"><span>Địa chỉ máy</span><input class="quote-settings-select" id="localAiBase" type="url" inputmode="url" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="https://ten-may.ten-mang.ts.net"></label>
+<label class="quote-settings-field" for="localAiModel"><span>Mô hình (phải đọc được ảnh)</span><select class="quote-settings-select" id="localAiModel"><option value="">Bấm "Kết nối & tải mô hình"</option></select></label>
+<label class="quote-settings-field" for="localAiMode"><span>Cách dùng</span><select class="quote-settings-select" id="localAiMode"><option value="priority">Ưu tiên máy trung gian</option><option value="fallback">Chỉ dùng khi Gemini/Groq lỗi</option></select></label>
+<div class="quote-settings-actions"><button type="button" class="quote-settings-btn" id="localAiConnect">Kết nối &amp; tải mô hình</button> <button type="button" class="quote-settings-btn" id="localAiSave">Lưu</button> <button type="button" class="quote-settings-btn" id="localAiClear">Xóa</button></div>
+<p class="quote-settings-model-note" id="localAiMessage" role="status" aria-live="polite"></p></details>
 <div class="quote-shared-key-note" id="quoteSharedKeyNotice" data-state="loading" role="status" aria-live="polite"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="10" width="14" height="11" rx="2.5"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 5v2"/></svg><span class="quote-shared-key-text">Đang kiểm tra quyền dùng key AI…</span></div>
 <div class="quote-groq-group" hidden><p class="quote-settings-model-note">Tự chuyển sang key còn lại khi gặp giới hạn (429) hoặc key không có quyền (401/403). Key do quản trị viên quản lý ở Quản lý người dùng.</p>
 <label class="quote-settings-field" for="quoteGroqActiveKeySelect"><span>Key ưu tiên / xem mức dùng</span><select class="quote-settings-select" id="quoteGroqActiveKeySelect" onchange="selectGroqKey()"><option value="1">Key 1</option><option value="2">Key 2</option><option value="3">Key 3</option></select></label>
@@ -1784,7 +1791,7 @@
 
 
 
-<script type="module" src="assets/js/app-core.mjs?v=20261108-garage-reason"></script>
+<script type="module" src="assets/js/app-core.mjs?v=20261127-local-ai"></script>
 
 <script src="assets/js/app-training.js"></script>
 

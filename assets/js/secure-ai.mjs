@@ -1,5 +1,6 @@
 // Browser code receives only credential metadata. Provider keys never come back from the server.
-export function createSecureAiClient({supabase,getOwner}) {
+import {readLocalConfig,generateViaLocal} from './local-ai.mjs?v=20261127-local-ai';
+export function createSecureAiClient({supabase,getOwner,storage=globalThis.localStorage,fetchImpl}) {
     async function request(body, {signal} = {}) {
         const owner = getOwner();
         if (!owner || owner === 'guest') throw new Error('Vui lòng đăng nhập để sử dụng AI.');
@@ -35,8 +36,24 @@ export function createSecureAiClient({supabase,getOwner}) {
         grant: (targetUserIds,allow) => request({action:'grant',targetUserIds,allow:allow === true}),
         save: (targetUserId,settings,keys={},clear=[],options={}) => request({action:'save',targetUserId,settings,keys,clear,onlyIfMissing:options.onlyIfMissing === true,
             ...(options.appendKeys?.length ? {appendKeys:options.appendKeys} : {})}),
-        generate: (parts,config,options={}) => request({action:'generate',provider:options.provider,model:options.model,
-            preferredSlot:options.preferredSlot,parts,config},{signal:options.signal}),
+        generate: async (parts,config,options={}) => {
+            // Máy trung gian (Tailscale): ưu tiên hoặc dự phòng theo cài đặt trên thiết bị; lỗi/không có mạng Tailscale thì dùng Gemini/Groq như cũ.
+            const local = storage ? readLocalConfig(storage) : null;
+            const viaLocal = async () => {
+                const owner = getOwner();
+                if (!local?.model || !owner || owner === 'guest' || options.signal?.aborted) return null;
+                const {data} = await supabase.auth.getSession();
+                if (owner !== getOwner() || data?.session?.user?.id !== owner) return null;
+                return generateViaLocal({config:local,parts,genConfig:config,token:data.session.access_token,signal:options.signal,fetchImpl});
+            };
+            if (local?.mode === 'priority') { const answer = await viaLocal(); if (answer) return answer; }
+            try {
+                return await request({action:'generate',provider:options.provider,model:options.model,preferredSlot:options.preferredSlot,parts,config},{signal:options.signal});
+            } catch (error) {
+                if (local?.mode === 'fallback' && error?.name !== 'AbortError' && error?.status !== 400) { const answer = await viaLocal(); if (answer) return answer; }
+                throw error;
+            }
+        },
         ocr: (file,language,engine,options={}) => {
             const form = new FormData();
             form.append('file',file,file.name || 'quote');

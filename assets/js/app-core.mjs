@@ -1,6 +1,7 @@
 // 1. KẾT NỐI SUPABASE — thay Firebase Auth/Firestore bằng Supabase Auth + PostgreSQL
         import { createPartsSearchLearning } from "./parts-search-learning.mjs?v=20261108-review-prompt";
-        import { createSecureAiClient, migrateLegacyKeys } from "./secure-ai.mjs?v=20261108-key-manage";
+        import { createSecureAiClient, migrateLegacyKeys } from "./secure-ai.mjs?v=20261127-local-ai";
+        import { readLocalConfig, saveLocalConfig, clearLocalConfig, fetchLocalModels, normalizeLocalBase } from "./local-ai.mjs?v=20261127-local-ai";
         import { parseVehicleQuickInput, buildVehicleQuickAiPrompt, sanitizeVehicleAiHints, buildVehicleQuickExamples, buildRegistrationAiPrompt, buildRegistrationTextPrompt, normalizeRegistrationFields } from "./vehicle-quick-input.mjs?v=20261108-reg-fast";
         import { buildQuotePartsAiPrompt, buildQuotePartsTextPrompt, joinQuoteOcrTexts, mergeQuotePartItems } from "./quote-parts-ocr.mjs?v=20261108-quote-fast";
         import { buildGarageQuoteImagePrompt, buildGarageQuoteTextPrompt, buildGarageQuoteMapPrompt, matchGarageQuoteItems } from "./garage-quote-ocr.mjs?v=20261108-garage-reason";
@@ -17,7 +18,32 @@
                 storageKey: 'tasco_dlk_supabase_auth'
             }
         });
-        const secureAi = createSecureAiClient({supabase,getOwner:() => auth.currentUser?.uid || ''});
+        const secureAi = createSecureAiClient({supabase,getOwner:() => auth.currentUser?.uid || '',storage:window.localStorage});
+        // Cài đặt máy AI trung gian (Tailscale): địa chỉ lưu trên thiết bị, token Supabase dùng làm Bearer.
+        (function setupLocalAiSettings() {
+            const $ = id => document.getElementById(id);
+            const say = (text,bad) => { const el = $('localAiMessage'); if (el) { el.textContent = text; el.style.color = bad ? '#b91c1c' : ''; } };
+            const fill = (models,selected) => { const sel = $('localAiModel'); if (!sel) return; const list = [...new Set([...(selected ? [selected] : []),...models])];
+                sel.replaceChildren(...(list.length ? list : ['']).map(id => Object.assign(document.createElement('option'),{value:id,textContent:id || 'Chưa có mô hình'}))); if (selected) sel.value = selected; };
+            const render = () => { const c = readLocalConfig(window.localStorage); if ($('localAiBase')) $('localAiBase').value = c ? c.base.replace(/\/v1$/,'') : '';
+                if ($('localAiMode')) $('localAiMode').value = c?.mode || 'priority'; if (c?.model) fill([],c.model);
+                if ($('localAiStatus')) $('localAiStatus').textContent = c?.model ? 'Đang bật · ' + c.model : c ? 'Chưa chọn mô hình' : 'Chưa thiết lập'; };
+            const token = async () => (await supabase.auth.getSession()).data?.session?.access_token || '';
+            $('localAiConnect')?.addEventListener('click', async () => {
+                const base = normalizeLocalBase($('localAiBase')?.value);
+                if (!base) return say('Địa chỉ phải là HTTPS của máy Tailscale (…ts.net).',true);
+                const jwt = await token(); if (!jwt) return say('Vui lòng đăng nhập lại.',true);
+                say('Đang kết nối…');
+                try { const models = await fetchLocalModels({base,token:jwt}); fill(models,readLocalConfig(window.localStorage)?.model); say(models.length ? 'Đã kết nối. Chọn mô hình đọc được ảnh rồi bấm Lưu.' : 'Đã kết nối nhưng máy chưa có mô hình nào.',!models.length); }
+                catch (error) { say(error.message,true); }
+            });
+            $('localAiSave')?.addEventListener('click', () => {
+                try { saveLocalConfig(window.localStorage,{base:$('localAiBase')?.value,model:$('localAiModel')?.value,mode:$('localAiMode')?.value}); render(); say('Đã lưu trên thiết bị này.'); }
+                catch (error) { say(error.message,true); }
+            });
+            $('localAiClear')?.addEventListener('click', () => { clearLocalConfig(window.localStorage); render(); say('Đã xóa cấu hình máy trung gian.'); });
+            render();
+        })();
         const partsLearning = createPartsSearchLearning({supabase,getOwner:()=>auth.currentUser?.uid || '',isAdmin:()=>currentUserProfile?.role === 'admin',canSearch:()=>canCurrentUserAccessPage('parts','view')});
         window.partsSearchLearning = partsLearning;
         const db = { provider: 'supabase' };
